@@ -1,0 +1,29 @@
+name: GhostDetector
+options:
+  bundleIdPrefix: com.keepitbassy
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  GhostDetector:
+    type: application
+    platform: iOS
+    sources: [GhostDetector]
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Ghost Detector
+        NSCameraUsageDescription: Uses the camera and LiDAR to scan the room for anomalies.
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIRequiredDeviceCapabilities: [arkit]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.keepitbassy.ghostdetector
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGNING_ALLOWED: "NO"
