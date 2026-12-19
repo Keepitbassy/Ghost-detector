@@ -9,7 +9,7 @@ import simd
 
 @main
 struct GhostDetectorApp: App {
-    var body: some Scene {
+    var body: some SwiftUI.Scene {
         WindowGroup {
             ContentView()
                 .preferredColorScheme(.dark)
