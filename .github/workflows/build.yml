@@ -1,0 +1,73 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Arrange files
+        run: |
+          SRC="ithub.com/Keepitbassy/GhostDetector"
+          mkdir -p GhostDetector
+          cp "$SRC/GhostDetector.swift" GhostDetector/
+          cp "$SRC/project.yml" .
+          rm -rf ithub.com
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Generate Xcode project
+        run: |
+          touch build.log
+          xcodebuild -version | tee -a build.log
+          brew install xcodegen
+          xcodegen generate 2>&1 | tee -a build.log
+
+      - name: Build (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild -project GhostDetector.xcodeproj -target GhostDetector \
+            -configuration Release -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee -a build.log
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/GhostDetector.app Payload/
+          zip -qr GhostDetector.ipa Payload
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" GhostDetector.ipa \
+            --title "Ghost Detector build ${{ github.run_number }}" \
+            --notes "Unsigned build. Install it with Sideloadly using your Apple ID."
+
+      - name: Save build log to the build-log branch
+        if: always()
+        run: |
+          mkdir -p /tmp/out
+          tail -c 60000 build.log > /tmp/out/build.log 2>/dev/null || echo "no log" > /tmp/out/build.log
+          grep -E "error:" build.log > /tmp/out/errors.txt 2>/dev/null || echo "none" > /tmp/out/errors.txt
+          echo "run ${{ github.run_number }} commit ${{ github.sha }} status ${{ job.status }}" > /tmp/out/status.txt
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git checkout --orphan build-log
+          git rm -rfq .
+          git clean -fdxq
+          cp /tmp/out/* .
+          git add build.log errors.txt status.txt
+          git commit -qm "Build log for run ${{ github.run_number }}"
+          git push -f origin build-log
