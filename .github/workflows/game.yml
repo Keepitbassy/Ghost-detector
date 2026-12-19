@@ -51,7 +51,7 @@ jobs:
                   NSCameraUsageDescription: La cámara y el LiDAR ponen las naves en tu cuarto.
                   UILaunchScreen: {}
                   UIRequiresFullScreen: true
-                  UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+                                    UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
                   UIRequiredDeviceCapabilities: [arkit]
               settings:
                 base:
