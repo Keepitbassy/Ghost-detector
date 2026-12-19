@@ -32,6 +32,12 @@ struct GameView: View {
     @StateObject private var game = GameController()
 
     var body: some View {
+        GeometryReader { geo in
+            content(landscape: geo.size.width > geo.size.height)
+        }
+    }
+
+    private func content(landscape: Bool) -> some View {
         ZStack {
             GameARView(game: game)
                 .ignoresSafeArea()
@@ -53,11 +59,18 @@ struct GameView: View {
             }
 
             VStack(spacing: 10) {
-                topBar
-                if game.phase == .playing {
-                    HStack {
-                        radar
-                        Spacer()
+                if landscape {
+                    HStack(alignment: .top, spacing: 12) {
+                        if game.phase == .playing { radar }
+                        topBar
+                    }
+                } else {
+                    topBar
+                    if game.phase == .playing {
+                        HStack {
+                            radar
+                            Spacer()
+                        }
                     }
                 }
                 Spacer()
@@ -73,13 +86,13 @@ struct GameView: View {
                     .foregroundStyle(.yellow)
                     .shadow(color: .orange, radius: 8)
                     .multilineTextAlignment(.center)
-                    .padding(.top, 200)
+                    .padding(.top, landscape ? 90 : 200)
                     .frame(maxHeight: .infinity, alignment: .top)
                     .allowsHitTesting(false)
             }
 
             switch game.phase {
-            case .scanning: startPanel
+            case .scanning: startPanel(landscape: landscape)
             case .gameOver: gameOverPanel
             case .playing: EmptyView()
             }
@@ -165,40 +178,50 @@ struct GameView: View {
         }
     }
 
-    private var startPanel: some View {
-        VStack(spacing: 16) {
-            Text("ESCUADRÓN\nCOMETA AR")
-                .font(.system(size: 34, weight: .black, design: .monospaced))
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.cyan)
-            Text(game.meshReady
-                 ? "Cuarto escaneado. ¡Listos para despegar!"
-                 : "Mueve el teléfono despacio por el cuarto para escanearlo…")
-                .font(.callout.monospaced())
-                .multilineTextAlignment(.center)
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Joystick: mueve tu nave por el cuarto", systemImage: "gamecontroller.fill")
-                Label("Flechas: subir y bajar", systemImage: "arrow.up.arrow.down")
-                Label("Botón rojo: disparar (apunta solo)", systemImage: "scope")
-                Label("Botón amarillo: giro de barril, esquiva todo", systemImage: "arrow.triangle.2.circlepath")
-                Label("Escóndete detrás de tus muebles", systemImage: "sofa.fill")
+    private func startPanel(landscape: Bool) -> some View {
+        let title = Text("ESCUADRÓN\nCOMETA AR")
+            .font(.system(size: landscape ? 28 : 34, weight: .black, design: .monospaced))
+            .multilineTextAlignment(.center)
+            .foregroundStyle(.cyan)
+        let status = Text(game.meshReady
+                          ? "Cuarto escaneado. ¡Listos para despegar!"
+                          : "Mueve el teléfono despacio por el cuarto para escanearlo…")
+            .font(.callout.monospaced())
+            .multilineTextAlignment(.center)
+        let help = VStack(alignment: .leading, spacing: 8) {
+            Label("Joystick: mueve tu nave por el cuarto", systemImage: "gamecontroller.fill")
+            Label("Flechas: subir y bajar", systemImage: "arrow.up.arrow.down")
+            Label("Botón rojo: disparar (apunta solo)", systemImage: "scope")
+            Label("Botón amarillo: giro de barril, esquiva todo", systemImage: "arrow.triangle.2.circlepath")
+            Label("Escóndete detrás de tus muebles", systemImage: "sofa.fill")
+        }
+        .font(.footnote)
+        let button = Button {
+            game.start()
+        } label: {
+            Text("DESPEGAR")
+                .font(.title3.monospaced().bold())
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(.cyan)
+        .disabled(!game.meshReady)
+
+        return Group {
+            if landscape {
+                HStack(spacing: 24) {
+                    VStack(spacing: 14) { title; status; button }
+                    help
+                }
+                .frame(maxWidth: 720)
+            } else {
+                VStack(spacing: 16) { title; status; help; button }
             }
-            .font(.footnote)
-            Button {
-                game.start()
-            } label: {
-                Text("DESPEGAR")
-                    .font(.title3.monospaced().bold())
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.cyan)
-            .disabled(!game.meshReady)
         }
         .padding(24)
         .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 20))
-        .padding(24)
+        .padding(landscape ? 12 : 24)
     }
 
     private var gameOverPanel: some View {
@@ -401,6 +424,9 @@ final class GameController: ObservableObject {
     private var trailTimer: Float = 0
     private let rollDuration: Float = 0.6
 
+    /// Size of every ship. 1.0 = original size; 0.6 = 60 %.
+    private let shipScale: Float = 0.6
+
     private var enemies: [Enemy] = []
     private var lasers: [Projectile] = []
     private var bolts: [Projectile] = []
@@ -421,11 +447,11 @@ final class GameController: ObservableObject {
     private let tap = UIImpactFeedbackGenerator(style: .rigid)
     private let notify = UINotificationFeedbackGenerator()
 
-    private lazy var laserMesh = MeshResource.generateBox(size: SIMD3<Float>(0.008, 0.008, 0.14))
+    private lazy var laserMesh = MeshResource.generateBox(size: SIMD3<Float>(0.006, 0.006, 0.1))
     private lazy var laserMaterial = UnlitMaterial(color: UIColor(red: 0.3, green: 1, blue: 0.4, alpha: 1))
-    private lazy var boltMesh = MeshResource.generateSphere(radius: 0.02)
+    private lazy var boltMesh = MeshResource.generateSphere(radius: 0.014)
     private lazy var boltMaterial = UnlitMaterial(color: UIColor(red: 1, green: 0.25, blue: 0.2, alpha: 1))
-    private lazy var trailMesh = MeshResource.generateBox(size: 0.012)
+    private lazy var trailMesh = MeshResource.generateBox(size: 0.008)
     private lazy var trailMaterial = UnlitMaterial(color: UIColor(red: 0.4, green: 0.9, blue: 1, alpha: 1))
 
     // MARK: Setup
@@ -474,7 +500,7 @@ final class GameController: ObservableObject {
             ship = s
             var mat = UnlitMaterial(color: .cyan)
             mat.blending = .transparent(opacity: 0.35)
-            let disc = ModelEntity(mesh: .generatePlane(width: 0.2, depth: 0.2, cornerRadius: 0.1), materials: [mat])
+            let disc = ModelEntity(mesh: .generatePlane(width: 0.13, depth: 0.13, cornerRadius: 0.065), materials: [mat])
             root.addChild(disc)
             shadow = disc
         }
@@ -646,7 +672,7 @@ final class GameController: ObservableObject {
         for _ in 0..<2 {
             let len = simd_length(move)
             guard len > 0.00001,
-                  let hit = arView?.scene.raycast(origin: shipPos, direction: move / len, length: len + 0.12,
+                  let hit = arView?.scene.raycast(origin: shipPos, direction: move / len, length: len + 0.12 * shipScale,
                                                   query: .nearest, mask: .sceneUnderstanding).first
             else { break }
             let n = simd_dot(hit.normal, move) > 0 ? -hit.normal : hit.normal
@@ -690,7 +716,7 @@ final class GameController: ObservableObject {
         trailTimer -= dt
         if trailTimer <= 0 {
             trailTimer = 0.035
-            let tail = shipPos + q.act(SIMD3<Float>(0, 0, 0.13))
+            let tail = shipPos + q.act(SIMD3<Float>(0, 0, 0.13 * shipScale))
             let e = ModelEntity(mesh: trailMesh, materials: [trailMaterial])
             e.position = tail
             root.addChild(e)
@@ -730,7 +756,7 @@ final class GameController: ObservableObject {
 
         leftGun.toggle()
         let right = simd_quatf(angle: shipYaw, axis: SIMD3<Float>(0, 1, 0)).act(SIMD3<Float>(1, 0, 0))
-        let start = shipPos + fwd * 0.12 + right * (leftGun ? -0.07 : 0.07)
+        let start = shipPos + (fwd * 0.12 + right * (leftGun ? -0.07 : 0.07)) * shipScale
 
         let laser = ModelEntity(mesh: laserMesh, materials: [laserMaterial])
         laser.position = start
@@ -836,9 +862,9 @@ final class GameController: ObservableObject {
         let bolt = ModelEntity(mesh: boltMesh, materials: [boltMaterial])
         var glowMat = UnlitMaterial(color: UIColor(red: 1, green: 0.4, blue: 0.2, alpha: 1))
         glowMat.blending = .transparent(opacity: 0.3)
-        let glow = ModelEntity(mesh: .generateSphere(radius: 0.045), materials: [glowMat])
+        let glow = ModelEntity(mesh: .generateSphere(radius: 0.032), materials: [glowMat])
         bolt.addChild(glow)
-        bolt.position = from + dir * 0.1
+        bolt.position = from + dir * 0.1 * shipScale
         root.addChild(bolt)
         let speed = min(0.9 + Float(wave) * 0.06, 1.8)
         bolts.append(Projectile(entity: bolt, velocity: dir * speed, life: 5))
@@ -866,7 +892,7 @@ final class GameController: ObservableObject {
 
             if !dead {
                 for en in enemies where en.hp > 0 {
-                    if distanceToSegment(en.entity.position, p0, p1) < 0.13 {
+                    if distanceToSegment(en.entity.position, p0, p1) < 0.13 * shipScale + 0.02 {
                         en.hp -= 1
                         dead = true
                         if en.hp <= 0 {
@@ -902,7 +928,7 @@ final class GameController: ObservableObject {
             b.life -= dt
             var dead = b.life <= 0
 
-            if !dead && distanceToSegment(shipPos, p0, p1) < 0.12 {
+            if !dead && distanceToSegment(shipPos, p0, p1) < 0.12 * shipScale + 0.01 {
                 dead = true
                 playerHit()
             }
@@ -966,7 +992,7 @@ final class GameController: ObservableObject {
         if simd_length(d) < 0.001 { d = SIMD2<Float>(0, 1) }
         d = simd_normalize(d)
         let rx = bounds.width / 2 - 36
-        let ry = bounds.height / 2 - 140
+        let ry = bounds.height / 2 - (bounds.height > bounds.width ? 140 : 70)
         let scale = min(rx / CGFloat(abs(d.x) + 0.0001), ry / CGFloat(abs(d.y) + 0.0001))
         let point = CGPoint(x: bounds.midX + CGFloat(d.x) * scale,
                             y: bounds.midY + CGFloat(d.y) * scale)
@@ -1007,7 +1033,10 @@ final class GameController: ObservableObject {
     // MARK: Ship models (nose points toward -Z)
 
     private func makePlayerShip() -> Entity {
+        let container = Entity()
         let ship = Entity()
+        ship.scale = SIMD3<Float>(repeating: shipScale)
+        container.addChild(ship)
         let white = SimpleMaterial(color: .white, roughness: 0.25, isMetallic: true)
         let blue = SimpleMaterial(color: .systemBlue, roughness: 0.3, isMetallic: false)
 
@@ -1034,11 +1063,14 @@ final class GameController: ObservableObject {
         for part in [hull, nose, wings, gunL, gunR, tail, cockpit, engine] {
             ship.addChild(part)
         }
-        return ship
+        return container
     }
 
     private func makeEnemyShip() -> Entity {
+        let container = Entity()
         let ship = Entity()
+        ship.scale = SIMD3<Float>(repeating: shipScale)
+        container.addChild(ship)
         let metal = SimpleMaterial(color: .darkGray, roughness: 0.3, isMetallic: true)
         let purple = SimpleMaterial(color: .systemPurple, roughness: 0.4, isMetallic: false)
 
@@ -1060,7 +1092,7 @@ final class GameController: ObservableObject {
         for part in [hull, wings, finL, finR, cockpit, engine] {
             ship.addChild(part)
         }
-        return ship
+        return container
     }
 }
 
