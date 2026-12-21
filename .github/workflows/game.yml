@@ -28,49 +28,16 @@ jobs:
           F=$(find . -name 'EscuadronAR.swift' -not -path './.git/*' | head -1)
           echo "Using $F"
           cp "$F" "$G/EscuadronAR/"
-          cat > "$G/project.yml" <<'EOF'
-          name: EscuadronAR
-          options:
-            bundleIdPrefix: com.keepitbassy
-            deploymentTarget:
-              iOS: "17.0"
-          settings:
-            base:
-              SWIFT_VERSION: "5.0"
-              MARKETING_VERSION: "1.0"
-              CURRENT_PROJECT_VERSION: "1"
-          targets:
-            EscuadronAR:
-              type: application
-              platform: iOS
-              sources: [EscuadronAR]
-              info:
-                path: Info.plist
-                properties:
-                  CFBundleDisplayName: Cometa AR
-                  NSCameraUsageDescription: La cámara y el LiDAR ponen las naves en tu cuarto.
-                  UILaunchScreen: {}
-                  UIRequiresFullScreen: true
-                                    UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
-                  UIRequiredDeviceCapabilities: [arkit]
-              settings:
-                base:
-                  PRODUCT_BUNDLE_IDENTIFIER: com.keepitbassy.escuadronar
-                  TARGETED_DEVICE_FAMILY: "1"
-                  CODE_SIGNING_ALLOWED: "NO"
-          EOF
+          echo '{"name":"EscuadronAR","options":{"bundleIdPrefix":"com.keepitbassy","deploymentTarget":{"iOS":"17.0"}},"settings":{"base":{"SWIFT_VERSION":"5.0","MARKETING_VERSION":"1.0","CURRENT_PROJECT_VERSION":"1"}},"targets":{"EscuadronAR":{"type":"application","platform":"iOS","sources":["EscuadronAR"],"info":{"path":"Info.plist","properties":{"CFBundleDisplayName":"Cometa AR","NSCameraUsageDescription":"La camara y el LiDAR ponen las naves en tu cuarto.","UILaunchScreen":{},"UIRequiresFullScreen":true,"UISupportedInterfaceOrientations":["UIInterfaceOrientationPortrait","UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"],"UIRequiredDeviceCapabilities":["arkit"],"GCSupportsControllerUserInteraction":true,"GCSupportedGameControllers":[{"ProfileName":"ExtendedGamepad"}]}},"settings":{"base":{"PRODUCT_BUNDLE_IDENTIFIER":"com.keepitbassy.escuadronar","TARGETED_DEVICE_FAMILY":"1","CODE_SIGNING_ALLOWED":"NO"}}}}}' > "$G/project.json"
           touch "$G/build.log"
           brew install xcodegen
-          cd "$G" && xcodegen generate 2>&1 | tee -a build.log
+          cd "$G" && xcodegen generate --spec project.json 2>&1 | tee -a build.log
 
       - name: Build (unsigned)
         run: |
           set -o pipefail
           cd "$RUNNER_TEMP/game"
-          xcodebuild -project EscuadronAR.xcodeproj -target EscuadronAR \
-            -configuration Release -sdk iphoneos \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build 2>&1 | tee -a build.log
+          xcodebuild -project EscuadronAR.xcodeproj -target EscuadronAR -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee -a build.log
 
       - name: Package and publish
         env:
@@ -80,18 +47,15 @@ jobs:
           mkdir -p Payload
           cp -R build/Release-iphoneos/EscuadronAR.app Payload/
           zip -qr EscuadronAR.ipa Payload
-          gh release create "cometa-${{ github.run_number }}" EscuadronAR.ipa \
-            --repo "${{ github.repository }}" \
-            --title "Escuadrón Cometa AR build ${{ github.run_number }}" \
-            --notes "Unsigned build. Install it with Sideloadly using your Apple ID."
+          gh release create "cometa-${{ github.run_number }}" EscuadronAR.ipa --repo "${{ github.repository }}" --title "Escuadron Cometa AR build ${{ github.run_number }}" --notes "Unsigned build. Install it with Sideloadly."
 
-      - name: Save build log to the game-log branch
+      - name: Save build log
         if: always()
         run: |
           G="$RUNNER_TEMP/game"
           mkdir -p /tmp/out
           tail -c 60000 "$G/build.log" > /tmp/out/build.log 2>/dev/null || echo "no log" > /tmp/out/build.log
-          grep -E "error:" "$G/build.log" > /tmp/out/errors.txt 2>/dev/null || echo "none" > /tmp/out/errors.txt
+          grep -E "error" "$G/build.log" > /tmp/out/errors.txt 2>/dev/null || echo "none" > /tmp/out/errors.txt
           echo "run ${{ github.run_number }} commit ${{ github.sha }} status ${{ job.status }}" > /tmp/out/status.txt
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
@@ -100,5 +64,5 @@ jobs:
           git clean -fdxq
           cp /tmp/out/* .
           git add build.log errors.txt status.txt
-          git commit -qm "Game build log for run ${{ github.run_number }}"
+          git commit -qm "Game build log ${{ github.run_number }}"
           git push -f origin game-log
