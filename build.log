@@ -1,0 +1,14 @@
+Parsing project spec failed: 23:59: error: scanner: mapping values are not allowed in this context:
+                          UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+                                                          ^
+Command line invocation:
+    /Applications/Xcode_26.3.app/Contents/Developer/usr/bin/xcodebuild -project EscuadronAR.xcodeproj -target EscuadronAR -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= build
+
+Build settings from command line:
+    CODE_SIGN_IDENTITY = 
+    CODE_SIGNING_ALLOWED = NO
+    CODE_SIGNING_REQUIRED = NO
+    SDKROOT = iphoneos26.2
+
+2026-12-21 19:28:09.586 xcodebuild[1331:6416] Writing error result bundle to /var/folders/q5/xlpmsm3s0x30clpb_kxky0lr0000gn/T/ResultBundle_2026-21-12_19-28-0009.xcresult
+xcodebuild: error: 'EscuadronAR.xcodeproj' does not exist.
