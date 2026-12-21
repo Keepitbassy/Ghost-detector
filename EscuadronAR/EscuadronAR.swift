@@ -4,6 +4,7 @@ import ARKit
 import Combine
 import AVFoundation
 import UIKit
+import GameController
 
 // ESCUADRÓN COMETA AR
 // Your ship flies around your real room while you stay seated and watch
@@ -29,7 +30,7 @@ struct ScreenArrow: Equatable {
 }
 
 struct GameView: View {
-    @StateObject private var game = GameController()
+    @StateObject private var game = GameEngine()
 
     var body: some View {
         GeometryReader { geo in
@@ -75,7 +76,20 @@ struct GameView: View {
                 }
                 Spacer()
                 if game.phase == .playing {
-                    controls
+                    if game.padConnected {
+                        HStack {
+                            Label("Control conectado", systemImage: "gamecontroller.fill")
+                                .font(.caption.monospaced().bold())
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(.black.opacity(0.5), in: Capsule())
+                                .foregroundStyle(.cyan)
+                            Spacer()
+                        }
+                        .allowsHitTesting(false)
+                    } else {
+                        controls
+                    }
                 }
             }
             .padding()
@@ -194,6 +208,10 @@ struct GameView: View {
             Label("Botón rojo: disparar (apunta solo)", systemImage: "scope")
             Label("Botón amarillo: giro de barril, esquiva todo", systemImage: "arrow.triangle.2.circlepath")
             Label("Escóndete detrás de tus muebles", systemImage: "sofa.fill")
+            Label(game.padConnected
+                  ? "Control: stick izq. mover · RT/A disparar · RB/LB subir/bajar · B giro · A despegar"
+                  : "También puedes conectar un control (Xbox, PlayStation…)",
+                  systemImage: "gamecontroller")
         }
         .font(.footnote)
         let button = Button {
@@ -320,7 +338,7 @@ struct HoldButton: View {
 }
 
 struct GameARView: UIViewRepresentable {
-    let game: GameController
+    let game: GameEngine
 
     func makeUIView(context: Context) -> ARView {
         let view = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
@@ -385,7 +403,7 @@ final class Debris {
 // MARK: - Game logic
 
 @MainActor
-final class GameController: ObservableObject {
+final class GameEngine: ObservableObject {
     enum Phase { case scanning, playing, gameOver }
 
     @Published private(set) var phase: Phase = .scanning
@@ -406,6 +424,14 @@ final class GameController: ObservableObject {
     var climbUp = false
     var climbDown = false
 
+    // Gamepad (Xbox, PlayStation, Backbone, Kishi…)
+    @Published private(set) var padConnected = false
+    private var padStick = SIMD2<Float>(0, 0)
+    private var padClimb: Float = 0
+    private var padFire = false
+    private var lastRollButton = false
+    private var lastStartButton = false
+
     private let hasLiDAR = ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh)
     private weak var arView: ARView?
     private let root = AnchorEntity(world: .zero)
@@ -424,8 +450,14 @@ final class GameController: ObservableObject {
     private var trailTimer: Float = 0
     private let rollDuration: Float = 0.6
 
-    /// Size of every ship. 1.0 = original size; 0.6 = 60 %.
-    private let shipScale: Float = 0.6
+    /// Size of every ship. 1.0 = original size; 0.35 = 35 %.
+    private let shipScale: Float = 0.35
+
+    /// The battle stays inside this zone (in metres) around where you take off,
+    /// so you can hold the phone still and see all the action.
+    private let arenaRadius: Float = 0.8
+    private let arenaHeight: Float = 0.4
+    private var arenaCenter = SIMD3<Float>(0, 0, 0)
 
     private var enemies: [Enemy] = []
     private var lasers: [Projectile] = []
@@ -447,11 +479,11 @@ final class GameController: ObservableObject {
     private let tap = UIImpactFeedbackGenerator(style: .rigid)
     private let notify = UINotificationFeedbackGenerator()
 
-    private lazy var laserMesh = MeshResource.generateBox(size: SIMD3<Float>(0.006, 0.006, 0.1))
+    private lazy var laserMesh = MeshResource.generateBox(size: SIMD3<Float>(0.004, 0.004, 0.06))
     private lazy var laserMaterial = UnlitMaterial(color: UIColor(red: 0.3, green: 1, blue: 0.4, alpha: 1))
-    private lazy var boltMesh = MeshResource.generateSphere(radius: 0.014)
+    private lazy var boltMesh = MeshResource.generateSphere(radius: 0.009)
     private lazy var boltMaterial = UnlitMaterial(color: UIColor(red: 1, green: 0.25, blue: 0.2, alpha: 1))
-    private lazy var trailMesh = MeshResource.generateBox(size: 0.008)
+    private lazy var trailMesh = MeshResource.generateBox(size: 0.005)
     private lazy var trailMaterial = UnlitMaterial(color: UIColor(red: 0.4, green: 0.9, blue: 1, alpha: 1))
 
     // MARK: Setup
@@ -489,7 +521,8 @@ final class GameController: ObservableObject {
         // Put the ship 1.2 m in front of you, facing away.
         let cam = view.cameraTransform
         let f = horizontalForward(cam)
-        shipPos = cam.translation + f * 1.2 + SIMD3<Float>(0, -0.25, 0)
+        shipPos = cam.translation + f * 1.3 + SIMD3<Float>(0, -0.3, 0)
+        arenaCenter = shipPos
         shipVel = SIMD3<Float>(0, 0, 0)
         shipYaw = atan2(-f.x, -f.z)
         shipPitch = 0
@@ -500,7 +533,8 @@ final class GameController: ObservableObject {
             ship = s
             var mat = UnlitMaterial(color: .cyan)
             mat.blending = .transparent(opacity: 0.35)
-            let disc = ModelEntity(mesh: .generatePlane(width: 0.13, depth: 0.13, cornerRadius: 0.065), materials: [mat])
+            let discSize = 0.22 * shipScale
+            let disc = ModelEntity(mesh: .generatePlane(width: discSize, depth: discSize, cornerRadius: discSize / 2), materials: [mat])
             root.addChild(disc)
             shadow = disc
         }
@@ -534,8 +568,8 @@ final class GameController: ObservableObject {
         firing = false
         banner = nil
         shipArrow = nil
-        spawnSparks(at: shipPos, color: .cyan, count: 24, speed: 1.4, size: 0.02)
-        spawnSparks(at: shipPos, color: .white, count: 10, speed: 0.8, size: 0.03)
+        spawnSparks(at: shipPos, color: .cyan, count: 24, speed: 0.8, size: 0.012)
+        spawnSparks(at: shipPos, color: .white, count: 10, speed: 0.5, size: 0.016)
         ship?.isEnabled = false
         shadow?.isEnabled = false
         audio.play(.boom)
@@ -578,6 +612,7 @@ final class GameController: ObservableObject {
         }
         if hitFlash > 0 { hitFlash = max(0, hitFlash - Double(dt) * 2.5) }
         updateDebris(dt)
+        readGamepad()
 
         switch phase {
         case .scanning:
@@ -598,7 +633,7 @@ final class GameController: ObservableObject {
         updateShip(dt, cam: cam)
 
         fireCooldown -= dt
-        if firing && fireCooldown <= 0 {
+        if (firing || padFire) && fireCooldown <= 0 {
             fireLaser()
             fireCooldown = 0.18
         }
@@ -628,6 +663,41 @@ final class GameController: ObservableObject {
         }
     }
 
+    /// Reads whichever game controller is connected. Works alongside the touch controls.
+    private func readGamepad() {
+        let pad = GCController.current?.extendedGamepad ?? GCController.controllers().first?.extendedGamepad
+        let connected = pad != nil
+        if connected != padConnected { padConnected = connected }
+        guard let g = pad else {
+            padStick = SIMD2<Float>(0, 0)
+            padClimb = 0
+            padFire = false
+            return
+        }
+
+        var x = g.leftThumbstick.xAxis.value + g.dpad.xAxis.value
+        var y = g.leftThumbstick.yAxis.value + g.dpad.yAxis.value
+        x = max(-1, min(1, x))
+        y = max(-1, min(1, y))
+        padStick = simd_length(SIMD2<Float>(x, y)) > 0.12 ? SIMD2<Float>(x, y) : SIMD2<Float>(0, 0)
+
+        var climb = g.rightThumbstick.yAxis.value
+        if abs(climb) < 0.15 { climb = 0 }
+        if g.rightShoulder.isPressed { climb += 1 }
+        if g.leftShoulder.isPressed { climb -= 1 }
+        padClimb = max(-1, min(1, climb))
+
+        padFire = phase == .playing && (g.rightTrigger.isPressed || g.buttonA.isPressed)
+
+        let roll = g.buttonB.isPressed || g.buttonX.isPressed || g.leftTrigger.isPressed
+        if roll && !lastRollButton { barrelRoll() }
+        lastRollButton = roll
+
+        let startPressed = g.buttonA.isPressed || g.buttonMenu.isPressed
+        if startPressed && !lastStartButton && phase != .playing && meshReady { start() }
+        lastStartButton = startPressed
+    }
+
     private func checkScan(_ dt: Float) {
         scanTime += dt
         checkTimer -= dt
@@ -648,6 +718,18 @@ final class GameController: ObservableObject {
         return len > 0.01 ? f / len : SIMD3<Float>(0, 0, -1)
     }
 
+    private func clampToArena(_ p: SIMD3<Float>) -> SIMD3<Float> {
+        var off = p - arenaCenter
+        let h = SIMD2<Float>(off.x, off.z)
+        let hl = simd_length(h)
+        if hl > arenaRadius {
+            off.x *= arenaRadius / hl
+            off.z *= arenaRadius / hl
+        }
+        off.y = max(-arenaHeight, min(arenaHeight, off.y))
+        return arenaCenter + off
+    }
+
     private var shipBaseRotation: simd_quatf {
         simd_quatf(angle: shipYaw, axis: SIMD3<Float>(0, 1, 0)) *
         simd_quatf(angle: shipPitch, axis: SIMD3<Float>(1, 0, 0))
@@ -663,8 +745,10 @@ final class GameController: ObservableObject {
         // The joystick is relative to what you see: up = away from you, right = right.
         let f = horizontalForward(cam)
         let r = SIMD3<Float>(-f.z, 0, f.x)
-        let climb: Float = (climbUp ? 1 : 0) - (climbDown ? 1 : 0)
-        let desired = (r * stick.x + f * stick.y) * 1.1 + SIMD3<Float>(0, climb * 0.6, 0)
+        let touchClimb: Float = (climbUp ? 1 : 0) - (climbDown ? 1 : 0)
+        let climb = max(-1, min(1, touchClimb + padClimb))
+        let move2 = simd_length(stick) > 0.01 ? stick : padStick
+        let desired = (r * move2.x + f * move2.y) * 0.7 + SIMD3<Float>(0, climb * 0.4, 0)
         shipVel += (desired - shipVel) * min(1, dt * 4)
 
         // Slide along real walls, furniture and the floor.
@@ -682,11 +766,11 @@ final class GameController: ObservableObject {
         }
         shipPos += move
 
-        // Don't let it wander too far from you.
+        // Stay inside the arena so the action never leaves the screen for long.
+        shipPos = clampToArena(shipPos)
         let toShip = shipPos - cam.translation
         let d = simd_length(toShip)
-        if d > 4.5 { shipPos = cam.translation + toShip / d * 4.5 }
-        if d < 0.45 && d > 0.001 { shipPos = cam.translation + toShip / d * 0.45 }
+        if d < 0.35 && d > 0.001 { shipPos = cam.translation + toShip / d * 0.35 }
 
         // Face where it's flying, bank into turns, pitch when climbing.
         var targetBank: Float = 0
@@ -715,7 +799,7 @@ final class GameController: ObservableObject {
         // Engine trail
         trailTimer -= dt
         if trailTimer <= 0 {
-            trailTimer = 0.035
+            trailTimer = 0.03
             let tail = shipPos + q.act(SIMD3<Float>(0, 0, 0.13 * shipScale))
             let e = ModelEntity(mesh: trailMesh, materials: [trailMaterial])
             e.position = tail
@@ -746,7 +830,7 @@ final class GameController: ObservableObject {
         for en in enemies {
             let to = en.entity.position - shipPos
             let d = simd_length(to)
-            guard d > 0.05, d < 4 else { continue }
+            guard d > 0.03, d < 2.5 else { continue }
             let c = simd_dot(to / d, fwd)
             if c > bestCos {
                 bestCos = c
@@ -762,7 +846,7 @@ final class GameController: ObservableObject {
         laser.position = start
         laser.look(at: start + dir, from: start, relativeTo: nil)
         root.addChild(laser)
-        lasers.append(Projectile(entity: laser, velocity: dir * 5, life: 1.2))
+        lasers.append(Projectile(entity: laser, velocity: dir * 3.5, life: 1.0))
         audio.play(.laser)
         tap.impactOccurred(intensity: 0.3)
     }
@@ -785,19 +869,19 @@ final class GameController: ObservableObject {
     private func spawnEnemy(cam: Transform) -> Bool {
         // Appear roughly beyond your ship, in the direction you're looking.
         let f = horizontalForward(cam)
-        let angle = atan2(f.x, f.z) + Float.random(in: -1.3...1.3)
-        let dir = simd_normalize(SIMD3<Float>(sin(angle), Float.random(in: -0.1...0.3), cos(angle)))
-        var distance = Float.random(in: 1.2...2.0)
+        let angle = atan2(f.x, f.z) + Float.random(in: -1.4...1.4)
+        let dir = simd_normalize(SIMD3<Float>(sin(angle), Float.random(in: -0.15...0.3), cos(angle)))
+        var distance = Float.random(in: 0.5...0.9)
 
         // Don't spawn inside a wall.
         if let hit = arView?.scene.raycast(origin: shipPos, direction: dir, length: distance,
                                            query: .nearest, mask: .sceneUnderstanding).first {
-            distance = hit.distance - 0.3
-            if distance < 0.7 { return false }
+            distance = hit.distance - 0.15
+            if distance < 0.35 { return false }
         }
 
-        let pos = shipPos + dir * distance
-        if simd_distance(pos, cam.translation) < 0.7 { return false }
+        let pos = clampToArena(shipPos + dir * distance)
+        if simd_distance(pos, cam.translation) < 0.5 { return false }
 
         let ship = makeEnemyShip()
         ship.position = pos
@@ -806,7 +890,7 @@ final class GameController: ObservableObject {
         let up = SIMD3<Float>(0, 1, 0)
         var tangent = simd_cross(up, pos - shipPos)
         tangent = simd_length(tangent) > 0.001 ? simd_normalize(tangent) : SIMD3<Float>(1, 0, 0)
-        let speed = min(0.45 + Float(wave) * 0.08, 1.2)
+        let speed = min(0.28 + Float(wave) * 0.05, 0.8)
         let sign: Float = Bool.random() ? 1 : -1
         enemies.append(Enemy(entity: ship,
                              velocity: tangent * speed * sign,
@@ -829,20 +913,20 @@ final class GameController: ObservableObject {
             // Circle your ship at about 1.1 m, bobbing up and down.
             var tangent = simd_cross(up, radial)
             tangent = simd_length(tangent) > 0.001 ? simd_normalize(tangent) * en.orbitSign : SIMD3<Float>(1, 0, 0)
-            var desired = tangent + radial * ((dist - 1.1) * 0.9)
-            desired.y += (shipPos.y + 0.1 - p.y) * 0.6 + sin(clock * 2 + en.phase) * 0.25
+            var desired = tangent + radial * ((dist - 0.6) * 1.2)
+            desired.y += (shipPos.y + 0.05 - p.y) * 0.8 + sin(clock * 2 + en.phase) * 0.2
             desired = simd_normalize(desired) * en.speed
             en.velocity += (desired - en.velocity) * min(1, dt * 1.5)
 
             // Dodge real walls and furniture using the LiDAR mesh.
             let v = simd_length(en.velocity)
-            if v > 0.01, let hit = arView?.scene.raycast(origin: p, direction: en.velocity / v, length: 0.45,
+            if v > 0.01, let hit = arView?.scene.raycast(origin: p, direction: en.velocity / v, length: 0.25,
                                                          query: .nearest, mask: .sceneUnderstanding).first {
                 en.velocity = simd_reflect(en.velocity, hit.normal) * 0.9 + hit.normal * 0.3
                 if Float.random(in: 0...1) < 0.3 { en.orbitSign *= -1 }
             }
 
-            let np = p + en.velocity * dt
+            let np = clampToArena(p + en.velocity * dt)
             en.entity.position = np
             if simd_length(en.velocity) > 0.01 {
                 en.entity.look(at: np + en.velocity, from: np, relativeTo: nil)
@@ -852,7 +936,7 @@ final class GameController: ObservableObject {
             if en.fireIn <= 0 {
                 let minWait = max(1.2, 3.5 - Float(wave) * 0.2)
                 en.fireIn = Float.random(in: minWait...4.5)
-                if dist < 3 { fireBolt(from: np, at: shipPos + shipVel * 0.3) }
+                if dist < 2 { fireBolt(from: np, at: shipPos + shipVel * 0.3) }
             }
         }
     }
@@ -862,11 +946,11 @@ final class GameController: ObservableObject {
         let bolt = ModelEntity(mesh: boltMesh, materials: [boltMaterial])
         var glowMat = UnlitMaterial(color: UIColor(red: 1, green: 0.4, blue: 0.2, alpha: 1))
         glowMat.blending = .transparent(opacity: 0.3)
-        let glow = ModelEntity(mesh: .generateSphere(radius: 0.032), materials: [glowMat])
+        let glow = ModelEntity(mesh: .generateSphere(radius: 0.02), materials: [glowMat])
         bolt.addChild(glow)
         bolt.position = from + dir * 0.1 * shipScale
         root.addChild(bolt)
-        let speed = min(0.9 + Float(wave) * 0.06, 1.8)
+        let speed = min(0.55 + Float(wave) * 0.04, 1.1)
         bolts.append(Projectile(entity: bolt, velocity: dir * speed, life: 5))
         audio.play(.enemyShot)
     }
@@ -874,8 +958,8 @@ final class GameController: ObservableObject {
     private func destroy(_ en: Enemy) {
         let p = en.entity.position
         en.entity.removeFromParent()
-        spawnSparks(at: p, color: .orange, count: 18, speed: 1.2, size: 0.016)
-        spawnSparks(at: p, color: .yellow, count: 8, speed: 0.7, size: 0.024)
+        spawnSparks(at: p, color: .orange, count: 18, speed: 0.7, size: 0.01)
+        spawnSparks(at: p, color: .yellow, count: 8, speed: 0.4, size: 0.014)
         score += 100 * wave
         audio.play(.boom)
         notify.notificationOccurred(.success)
@@ -973,8 +1057,8 @@ final class GameController: ObservableObject {
         radarDots = enemies.map { en in
             let d = en.entity.position - shipPos
             let v = SIMD2<Float>(d.x, d.z)
-            let x = max(-1, min(1, simd_dot(v, r) / 3))
-            let y = max(-1, min(1, simd_dot(v, f) / 3))
+            let x = max(-1, min(1, simd_dot(v, r) / 1.2))
+            let y = max(-1, min(1, simd_dot(v, f) / 1.2))
             return CGPoint(x: CGFloat(x), y: CGFloat(y))
         }
     }
@@ -1002,7 +1086,7 @@ final class GameController: ObservableObject {
     // MARK: Effects
 
     private func spawnSparks(at p: SIMD3<Float>, color: UIColor, count: Int,
-                             speed: Float = 1.0, size: Float = 0.012) {
+                             speed: Float = 0.6, size: Float = 0.008) {
         let mat = UnlitMaterial(color: color)
         let mesh = MeshResource.generateBox(size: size)
         for _ in 0..<count {
